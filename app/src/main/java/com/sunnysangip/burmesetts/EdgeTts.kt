@@ -24,11 +24,14 @@ object EdgeTts {
     private const val TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
     private const val WSS_URL =
         "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
+    private const val CHROMIUM_VERSION = "143.0.3650.75"
+
+    @Volatile private var clockSkewSeconds: Long = 0
 
     private fun secMsGec(): String {
         // Windows file time ticks rounded down to 5 minutes, SHA-256 of ticks+token
         val epochTicks = 11644473600L
-        var ticks = (System.currentTimeMillis() / 1000 + epochTicks) * 10_000_000L
+        var ticks = (System.currentTimeMillis() / 1000 + clockSkewSeconds + epochTicks) * 10_000_000L
         ticks -= ticks % 3_000_000_000L
         val input = "$ticks$TOKEN"
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.US_ASCII))
@@ -50,9 +53,20 @@ object EdgeTts {
      * [ratePercent] e.g. -20..+50, [pitchHz] e.g. -50..+50.
      */
     fun synthesize(text: String, voice: String, ratePercent: Int, pitchHz: Int): ByteArray {
+        return try {
+            synthesizeOnce(text, voice, ratePercent, pitchHz)
+        } catch (e: ForbiddenException) {
+            // Token/clock rejected: skew was corrected from the server Date header; retry once.
+            synthesizeOnce(text, voice, ratePercent, pitchHz)
+        }
+    }
+
+    private class ForbiddenException : RuntimeException("403")
+
+    private fun synthesizeOnce(text: String, voice: String, ratePercent: Int, pitchHz: Int): ByteArray {
         val connectionId = UUID.randomUUID().toString().replace("-", "")
         val url = "$WSS_URL?TrustedClientToken=$TOKEN&Sec-MS-GEC=${secMsGec()}" +
-            "&Sec-MS-GEC-Version=1-130.0.2849.68&ConnectionId=$connectionId"
+            "&Sec-MS-GEC-Version=1-$CHROMIUM_VERSION&ConnectionId=$connectionId"
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
@@ -67,7 +81,7 @@ object EdgeTts {
             .header(
                 "User-Agent",
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
-                    "Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0"
+                    "Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0"
             )
             .build()
 
@@ -106,7 +120,18 @@ object EdgeTts {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                error = t.message ?: "connection failed"
+                if (response?.code == 403) {
+                    response.header("Date")?.let { dateStr ->
+                        try {
+                            val fmt = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
+                            val serverMs = fmt.parse(dateStr)?.time ?: 0L
+                            if (serverMs > 0) clockSkewSeconds = (serverMs - System.currentTimeMillis()) / 1000
+                        } catch (_: Exception) {}
+                    }
+                    error = "403"
+                } else {
+                    error = t.message ?: "connection failed"
+                }
                 latch.countDown()
             }
         })
@@ -115,7 +140,10 @@ object EdgeTts {
             ws.cancel()
             throw RuntimeException("အချိန်ကြာလွန်းပါတယ် — အင်တာနက် စစ်ပါ")
         }
-        error?.let { throw RuntimeException(it) }
+        error?.let {
+            if (it == "403") throw ForbiddenException()
+            throw RuntimeException(it)
+        }
         val out = synchronized(audio) { audio.toByteArray() }
         if (out.isEmpty()) throw RuntimeException("အသံ မရပါ — စာသား သို့မဟုတ် အင်တာနက် စစ်ပါ")
         return out
