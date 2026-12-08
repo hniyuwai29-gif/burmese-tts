@@ -1,6 +1,6 @@
 package com.sunnysangip.burmesetts
 
-import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -343,7 +343,7 @@ object EdgeTts {
     private fun synthesizeOnce(text: String, voice: String, ratePercent: Int, pitchHz: Int): ByteArray {
         val connectionId = UUID.randomUUID().toString().replace("-", "")
         val requestId = UUID.randomUUID().toString().replace("-", "")
-        val url = HttpUrl.get(WSS_URL).newBuilder()
+        val url = WSS_URL.toHttpUrl().newBuilder()
             .addQueryParameter("TrustedClientToken", TOKEN)
             .addQueryParameter("Sec-MS-GEC", secMsGec())
             .addQueryParameter("Sec-MS-GEC-Version", SEC_MS_GEC_VERSION)
